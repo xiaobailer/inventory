@@ -85,12 +85,19 @@ if page == "📝 件管理":
     tab1, tab2 = st.tabs(["➕ 下单创建件", "🔍 件列表检索"])
 
     with tab1:
+        if not cust_map:
+            st.warning("还没有客户数据，请先到「⚙️ 主数据与台账」添加客户")
         c1, c2, c3 = st.columns(3)
         name = c1.text_input("品名")
-        serial = c2.text_input("序号（留空 = 维修件）")
-        cu = c3.selectbox("客户", list(cust_map), format_func=lambda i: cust_map[i])
+        itype = c2.radio("类型", ["新建件", "维修件"], horizontal=True)
+        serial = c3.text_input("序号", disabled=(itype == "维修件"),
+                               help="新建件必填序号；维修件无序号，工费即利润")
+        serial_no = serial or None
+        cu = st.selectbox("客户", list(cust_map), format_func=lambda i: cust_map[i],
+                          disabled=not cust_map)
         c4, c5, c6 = st.columns(3)
-        col = c4.selectbox("协作方", list(col_map), format_func=lambda i: col_map[i])
+        col = c4.selectbox("协作方", list(col_map), format_func=lambda i: col_map[i],
+                           disabled=not col_map)
         net_w = c5.number_input("净重 (g)", min_value=0.0, step=0.01, format="%.4f")
         loss = c6.number_input(f"损耗系数（{LOSS_MIN}~{LOSS_MAX}）", min_value=0.0, value=1.13,
                                step=0.001, format="%.4f")
@@ -143,18 +150,23 @@ if page == "📝 件管理":
         up = st.file_uploader("款图/实拍（最多3张）", type=["png", "jpg", "jpeg", "webp"],
                               accept_multiple_files=True)
         if st.button("✅ 创建件", type="primary", use_container_width=True):
-            res = api("/api/items", "POST", json={
-                "name": name, "serial_no": serial or None, "customer_id": cu,
-                "collaborator_id": col, "net_weight": net_w or None,
-                "loss_factor": loss or None, "confirm_loss_out_of_range": confirm_loss,
-                "gold_source": {"客户提供": "customer", "我方": "ours"}.get(gold_src),
-                "main_stones": ms_list, "side_stones": ss_list})
-            if not err(res):
-                st.success(f"件已创建 (ID={res['id']})")
-                for f in (up or [])[:3]:
-                    api(f"/api/items/{res['id']}/image", "POST",
-                        files={"file": (f.name, f.getvalue())})
-                st.rerun()
+            if not name or not cust_map or not col_map:
+                st.error("品名、客户、协作方均需填写（客户/协作方请先在主数据中添加）")
+            elif itype == "新建件" and not serial:
+                st.error("新建件必须填写序号")
+            else:
+                res = api("/api/items", "POST", json={
+                    "name": name, "serial_no": serial_no, "customer_id": cu,
+                    "collaborator_id": col, "net_weight": net_w or None,
+                    "loss_factor": loss or None, "confirm_loss_out_of_range": confirm_loss,
+                    "gold_source": {"客户提供": "customer", "我方": "ours"}.get(gold_src),
+                    "main_stones": ms_list, "side_stones": ss_list})
+                if not err(res):
+                    st.success(f"件已创建 (ID={res['id']})")
+                    for f in (up or [])[:3]:
+                        api(f"/api/items/{res['id']}/image", "POST",
+                            files={"file": (f.name, f.getvalue())})
+                    st.rerun()
 
     with tab2:
         c1, c2, c3, c4 = st.columns(4)
@@ -254,14 +266,20 @@ elif page == "🧾 出货单与收款":
     tab1, tab2 = st.tabs(["➕ 勾选件生成出货单", "📋 出货单列表"])
 
     with tab1:
+        if not cust_map:
+            st.warning("还没有客户数据，请先到「⚙️ 主数据与台账」添加客户和协作方，再建件出单")
+            st.stop()
         cu = st.selectbox("客户", list(cust_map), format_func=lambda i: cust_map[i],
                           key="bill_cust")
-        led = api(f"/api/ledger/{cu}")
-        if not err(led):
-            st.caption(f'预存余额 ¥{money(led["prepay_balance"])} ｜ 预存金料 {money(led["gold_balance_g"])}g')
+        if cu is not None:
+            led = api(f"/api/ledger/{cu}")
+            if not err(led):
+                st.caption(f'预存余额 ¥{money(led["prepay_balance"])} ｜ 预存金料 {money(led["gold_balance_g"])}g')
         items = api("/api/items", params={"customer_id": cu, "unbilled": True})
         if err(items):
             st.stop()
+        if not items:
+            st.info("该客户下没有未出单的件（需先在「件管理」创建且状态为「在单」）")
         pick = {}
         for i in items:
             if st.checkbox(f"#{i['id']} {i['name']} ｜ 应收 {money(i['receivable'])}", key=f"pick{i['id']}"):
@@ -365,20 +383,23 @@ elif page == "⚙️ 主数据与台账":
         else:
             st.info("仅管理员可管理用户")
     with tab3:
-        cu = st.selectbox("客户", list(cust_map), format_func=lambda i: cust_map[i], key="led_cust")
-        led = api(f"/api/ledger/{cu}")
-        if not err(led):
-            st.metric("预存余额", f'¥{money(led["prepay_balance"])}')
-            st.metric("预存金料", f'{money(led["gold_balance_g"])} g')
-            c1, c2, c3 = st.columns(3)
-            d1 = c1.number_input("预存充值金额", 0.0, None, None, key="pp", format="%.4f")
-            if c1.button("充值预存"):
-                r = api("/api/ledger/prepay", "POST", json={"customer_id": cu, "delta": d1})
-                if not err(r):
-                    st.rerun()
-            d2 = c2.number_input("预存金料 (g，负数=用料)", None, None, None, key="gg", format="%.4f")
-            if c2.button("记金料流水"):
-                r = api("/api/ledger/gold", "POST", json={"customer_id": cu, "delta": d2})
-                if not err(r):
-                    st.rerun()
-            st.caption("金料流水：" + "；".join(f'{x["delta_g"]}g {x["note"] or ""}' for x in led["gold"][-8:]))
+        if not cust_map:
+            st.info("暂无客户，请先在上方添加客户")
+        else:
+            cu = st.selectbox("客户", list(cust_map), format_func=lambda i: cust_map[i], key="led_cust")
+            led = api(f"/api/ledger/{cu}")
+            if not err(led):
+                st.metric("预存余额", f'¥{money(led["prepay_balance"])}')
+                st.metric("预存金料", f'{money(led["gold_balance_g"])} g')
+                c1, c2, c3 = st.columns(3)
+                d1 = c1.number_input("预存充值金额", 0.0, None, None, key="pp", format="%.4f")
+                if c1.button("充值预存"):
+                    r = api("/api/ledger/prepay", "POST", json={"customer_id": cu, "delta": d1})
+                    if not err(r):
+                        st.rerun()
+                d2 = c2.number_input("预存金料 (g，负数=用料)", None, None, None, key="gg", format="%.4f")
+                if c2.button("记金料流水"):
+                    r = api("/api/ledger/gold", "POST", json={"customer_id": cu, "delta": d2})
+                    if not err(r):
+                        st.rerun()
+                st.caption("金料流水：" + "；".join(f'{x["delta_g"]}g {x["note"] or ""}' for x in led["gold"][-8:]))
